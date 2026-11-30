@@ -26,8 +26,23 @@ function projectForMember(e) {
   }
   const isAdmin = ["admin", "superadmin"].includes(e.auth.getString("role"))
   const role = roleOf(project, e.auth.id)
-  if (!role && !isAdmin) throw new NotFoundError("Projekt nicht gefunden.")
-  return { project, role, canManage: role === "owner" || isAdmin }
+  const team = teamRole(e.app, project, e.auth.id)
+  if (!role && !team && !isAdmin) throw new NotFoundError("Projekt nicht gefunden.")
+  return { project, role: role || (team === "leader" ? "owner" : team ? "editor" : null), canManage: role === "owner" || team === "leader" || isAdmin }
+}
+
+/** Rolle im Team des Projekts ("leader" | "member") oder null (kein Team, kein Mitglied). */
+function teamRole(app, project, userId) {
+  const teamId = project.getString("team")
+  if (!teamId) return null
+  try {
+    const team = app.findRecordById("teams", teamId)
+    if (team.getStringSlice("leaders").includes(userId)) return "leader"
+    if (team.getStringSlice("members").includes(userId)) return "member"
+  } catch {
+    // ignorieren
+  }
+  return null
 }
 
 function list(app, project) {
@@ -66,4 +81,4 @@ function findUser(app, email) {
   }
 }
 
-module.exports = { EMAIL, roleOf, projectForMember, list, setRole, findUser }
+module.exports = { EMAIL, roleOf, teamRole, projectForMember, list, setRole, findUser }

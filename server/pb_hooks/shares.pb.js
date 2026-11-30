@@ -30,6 +30,7 @@ routerAdd("POST", "/api/stadthalle/projects/{id}/share-links", (e) => {
   link.set("createdByName", e.auth.getString("name") || e.auth.email())
   if (days > 0) link.set("expires", new Date(Date.now() + days * 86400000).toISOString().replace("T", " "))
   e.app.save(link)
+  require(`${__hooks}/lib/audit.js`).log(e.app, e, "share_link_created", { type: "project", id: project.id, name: project.getString("name") }, { days })
   return e.json(200, { ...s.describe(link), token })
 }, $apis.requireAuth("users"))
 
@@ -46,6 +47,7 @@ routerAdd("DELETE", "/api/stadthalle/projects/{id}/share-links/{linkId}", (e) =>
   if (link.getString("project") !== project.id) throw new NotFoundError("Link nicht gefunden.")
   link.set("revoked", true)
   e.app.save(link)
+  require(`${__hooks}/lib/audit.js`).log(e.app, e, "share_link_revoked", { type: "project", id: project.id, name: project.getString("name") }, null)
   return e.json(200, { ok: true })
 }, $apis.requireAuth("users"))
 

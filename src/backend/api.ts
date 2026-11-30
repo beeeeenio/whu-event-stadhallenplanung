@@ -1,5 +1,5 @@
 import { v4 as uuid } from 'uuid'
-import { currentUserId, myRole, parseDate, pb, roleIn, type ProjectRecord, type Role } from './pb'
+import { currentUserId, myRole, parseDate, pb, roleIn, teamRoleIn, type ProjectRecord, type Role, type TeamAccess } from './pb'
 import type { ProjectData, ProjectVersion } from '../utils/projectStorage'
 import type { LayoutTemplate, TemplateItem } from '../utils/templateStorage'
 
@@ -21,6 +21,11 @@ export interface ProjectMeta {
   hasOwner: boolean
   /** Wer zuletzt gespeichert hat (leer bei älteren Projekten oder ohne Änderung). */
   lastEditorName?: string
+  /** ID des Eigentümers (zum Gruppieren der Backups). */
+  ownerId?: string
+  /** Team-Bereich; leer = privates Projekt. */
+  teamId?: string
+  teamName?: string
 }
 
 export interface LoadedProject {
@@ -41,23 +46,38 @@ const projects = () => pb.collection<ProjectRecord>('projects')
 
 // ---------- Projekte ----------
 
+type ExpandedProject = ProjectRecord & {
+  lastEditorName?: string
+  expand?: { owner?: { name?: string; email?: string }; team?: TeamAccess & { id: string; name: string } }
+}
+
 export async function listProjects(): Promise<ProjectMeta[]> {
   const me = currentUserId()
-  const records = await projects().getFullList({
-    fields: 'id,name,updated,owner,editors,viewers,lastEditorName,expand.owner.name,expand.owner.email',
-    expand: 'owner',
+  const teams = await hasTeams()
+  const records = await projects().getFullList<ExpandedProject>({
+    fields:
+      'id,name,updated,owner,editors,viewers,lastEditorName,expand.owner.name,expand.owner.email' +
+      (teams ? ',team,expand.team.id,expand.team.name,expand.team.leaders,expand.team.members' : ''),
+    expand: teams ? 'owner,team' : 'owner',
     sort: '-updated',
   })
-  return records.map((r) => ({
-    id: r.id,
-    name: r.name,
-    updatedAt: parseDate(r.updated),
-    role: myRole(r),
-    membership: me ? roleIn(r, me) : null,
-    ownerName: r.expand?.owner?.name || r.expand?.owner?.email || undefined,
-    hasOwner: !!r.owner,
-    lastEditorName: (r as { lastEditorName?: string }).lastEditorName || undefined,
-  }))
+  return records.map((r) => {
+    const team = r.expand?.team
+    return {
+      id: r.id,
+      name: r.name,
+      updatedAt: parseDate(r.updated),
+      role: myRole(r, team),
+      // Team-Projekte zählen für Mitglieder als eigene, nicht als Backup.
+      membership: me ? roleIn(r, me) ?? teamRoleIn(team, me) : null,
+      ownerName: r.expand?.owner?.name || r.expand?.owner?.email || undefined,
+      hasOwner: !!r.owner,
+      lastEditorName: r.lastEditorName || undefined,
+      ownerId: r.owner || undefined,
+      teamId: r.team || undefined,
+      teamName: team?.name,
+    }
+  })
 }
 
 /** Eigentümer/Ersteller nur mitschicken, wenn angemeldet (offener Zugang: ohne). */
@@ -66,14 +86,15 @@ const byMe = (field: 'owner' | 'createdBy') => {
   return me ? { [field]: me } : {}
 }
 
-export async function createProject(name: string, data: ProjectData, id: string = uuid()): Promise<string> {
-  await projects().create({ id, name, data, ...byMe('owner') })
+export async function createProject(name: string, data: ProjectData, id: string = uuid(), teamId?: string): Promise<string> {
+  await projects().create({ id, name, data, ...byMe('owner'), ...(teamId ? { team: teamId } : {}) })
   return id
 }
 
 export async function loadProject(id: string): Promise<LoadedProject> {
-  const r = await projects().getOne(id)
-  return { name: r.name, data: r.data, version: r.version, role: myRole(r) }
+  const teams = await hasTeams()
+  const r = await projects().getOne<ExpandedProject>(id, teams ? { expand: 'team' } : undefined)
+  return { name: r.name, data: r.data, version: r.version, role: myRole(r, r.expand?.team) }
 }
 
 /**
@@ -239,18 +260,34 @@ export async function deleteAccount(id: string): Promise<void> {
 
 export interface ServerFeatures {
   features: number
+  /** Ab features 3: Teams und Aktivitätsprotokoll. */
+  teams?: boolean
+  audit?: boolean
   mailEnabled: boolean
   minPassword: number
 }
 
 /** Was der Server kann; null, wenn er noch nicht aktualisiert ist (dann zeigt die App die einfache Verwaltung). */
-export async function serverFeatures(): Promise<ServerFeatures | null> {
-  try {
-    const f = await pb.send<ServerFeatures>('/api/stadthalle/config', { method: 'GET' })
-    return f && typeof f.features === 'number' ? f : null
-  } catch {
-    return null
-  }
+let featuresPromise: Promise<ServerFeatures | null> | null = null
+
+/** Einmal pro Sitzung abgefragt; ein Fehler wird nicht gemerkt, damit ein späterer Versuch klappen kann. */
+export function serverFeatures(): Promise<ServerFeatures | null> {
+  const pending =
+    featuresPromise ??
+    pb
+    .send<ServerFeatures>('/api/stadthalle/config', { method: 'GET' })
+    .then((f) => (f && typeof f.features === 'number' ? f : null))
+    .catch(() => {
+      featuresPromise = null
+      return null
+    })
+  featuresPromise = pending
+  return pending
+}
+
+/** Kann der Server Teams (Migration 1791159100)? Ältere Server kennen das Feld `team` nicht. */
+export async function hasTeams(): Promise<boolean> {
+  return !!(await serverFeatures())?.teams
 }
 
 export interface AccountOverview {
@@ -261,6 +298,8 @@ export interface AccountOverview {
   disabled: boolean
   /** Zeitpunkt der letzten Anmeldung, leer = noch nie. */
   lastLogin: string
+  /** Letzte Aktivität (Token-Erneuerung beim Öffnen der App); ältere Server liefern es nicht. */
+  lastSeen?: string
   /** Gesetzt, solange die Einladung nicht angenommen wurde. */
   invitedAt: string
   created: string
@@ -346,4 +385,92 @@ export function shareUrl(token: string): string {
 
 export function loadShared(token: string): Promise<{ name: string; data: ProjectData | null; updated: string }> {
   return pb.send(`/api/stadthalle/shared/${encodeURIComponent(token)}`, { method: 'GET' })
+}
+
+// ---------- Teams (server/pb_hooks/teams.pb.js) ----------
+
+export type TeamRole = 'leader' | 'member'
+
+export interface TeamMember {
+  id: string
+  email: string
+  name: string
+  role: TeamRole
+}
+
+export interface Team {
+  id: string
+  name: string
+  created: string
+  /** Eigene Rolle; null = nur als Admin sichtbar. */
+  myRole: TeamRole | null
+  members: TeamMember[]
+  projects: number
+}
+
+export function listTeams(): Promise<Team[]> {
+  return pb.send('/api/stadthalle/teams', { method: 'GET' })
+}
+
+export function createTeam(name: string, leaderEmail?: string): Promise<Team> {
+  return pb.send('/api/stadthalle/teams', { method: 'POST', body: { name, leaderEmail } })
+}
+
+export function renameTeam(id: string, name: string): Promise<Team> {
+  return pb.send(`/api/stadthalle/teams/${id}`, { method: 'PATCH', body: { name } })
+}
+
+export async function deleteTeam(id: string): Promise<{ projects: number }> {
+  return pb.send(`/api/stadthalle/teams/${id}`, { method: 'DELETE' })
+}
+
+export function setTeamMember(teamId: string, email: string, role: TeamRole): Promise<Team> {
+  return pb.send(`/api/stadthalle/teams/${teamId}/members`, { method: 'POST', body: { email, role } })
+}
+
+export function removeTeamMember(teamId: string, userId: string): Promise<Team> {
+  return pb.send(`/api/stadthalle/teams/${teamId}/members/${userId}`, { method: 'DELETE' })
+}
+
+/** Projekt einem Team zuordnen; leer = wieder privat. */
+export function setProjectTeam(projectId: string, teamId: string): Promise<{ team: string; teamName: string }> {
+  return pb.send(`/api/stadthalle/projects/${projectId}/team`, { method: 'POST', body: { teamId } })
+}
+
+// ---------- Aktivitätsprotokoll (nur Admins, server/pb_hooks/audit.pb.js) ----------
+
+export interface AuditEntry {
+  id: string
+  created: string
+  action: string
+  actorId: string
+  actorName: string
+  targetType: string
+  targetId: string
+  targetName: string
+  details: Record<string, unknown> | null
+  ip: string
+  userAgent: string
+}
+
+export interface AuditQuery {
+  page?: number
+  perPage?: number
+  actor?: string
+  target?: string
+  /** Präfix, z. B. "login", "project", "team", "account". */
+  action?: string
+  q?: string
+  from?: string
+  to?: string
+}
+
+export function listAudit(query: AuditQuery): Promise<{ page: number; perPage: number; hasMore: boolean; items: AuditEntry[] }> {
+  const params: Record<string, string> = {}
+  for (const [k, v] of Object.entries(query)) if (v !== undefined && v !== '') params[k] = String(v)
+  return pb.send('/api/stadthalle/audit', { method: 'GET', query: params })
+}
+
+export function accountLogins(accountId: string): Promise<AuditEntry[]> {
+  return pb.send(`/api/stadthalle/accounts/${accountId}/logins`, { method: 'GET' })
 }

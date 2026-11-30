@@ -29,8 +29,24 @@ export interface ProjectRecord extends RecordModel {
   owner: string
   editors: string[]
   viewers: string[]
+  /** Team-Bereich (leer = privat). Ab Server-Stand features 3. */
+  team?: string
   created: string
   updated: string
+}
+
+/** Leitungen und Mitglieder des Teams eines Projekts (aus `expand.team`). */
+export interface TeamAccess {
+  leaders?: string[]
+  members?: string[]
+}
+
+/** Rolle im Team: Leitung wie Eigentümer, Mitglied wie Bearbeiter. */
+export function teamRoleIn(team: TeamAccess | undefined, userId: string): Role | null {
+  if (!team) return null
+  if (team.leaders?.includes(userId)) return 'owner'
+  if (team.members?.includes(userId)) return 'editor'
+  return null
 }
 
 /** ID des angemeldeten Accounts, sonst undefined (offener Zugang ohne Anmeldung). */
@@ -57,10 +73,16 @@ export function isSuperAdmin(): boolean {
 }
 
 /** Eigene Rolle im Projekt; Admins wie Eigentümer, ohne Mitgliedschaft im offenen Zugang „editor“. */
-export function myRole(record: Pick<ProjectRecord, 'owner' | 'editors' | 'viewers'>): Role {
+export function myRole(record: Pick<ProjectRecord, 'owner' | 'editors' | 'viewers'>, team?: TeamAccess): Role {
   if (isAdmin()) return 'owner'
   const me = currentUserId()
-  return (me && roleIn(record, me)) || (OPEN_ACCESS ? 'editor' : 'viewer')
+  if (!me) return OPEN_ACCESS ? 'editor' : 'viewer'
+  const direct = roleIn(record, me)
+  const viaTeam = teamRoleIn(team, me)
+  // Die stärkere Rolle gilt (z. B. Leser per Freigabe, aber Mitglied im Team).
+  const rank: Record<Role, number> = { owner: 3, editor: 2, viewer: 1 }
+  const best = [direct, viaTeam].filter((r): r is Role => !!r).sort((a, b) => rank[b] - rank[a])[0]
+  return best || 'viewer'
 }
 
 /** PocketBase-Zeitstempel („2026-10-05 20:21:16.123Z“) als ms – mit „T“, damit auch Safari sie liest. */

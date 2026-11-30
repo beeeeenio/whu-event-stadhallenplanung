@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useProjectsStore, type ProjectMeta } from '../store/projectsStore'
 import { errorMessage, isAdmin, pb, useCurrentUser } from '../backend/pb'
 import { migrateLegacyData, pendingLegacyData } from '../backend/legacyImport'
@@ -8,6 +8,9 @@ import { importAllProjects } from '../utils/importProject'
 import ExportImportDialog from './ExportImportDialog'
 import ShareDialog from './ShareDialog'
 import UsersDialog from './UsersDialog'
+import TeamsDialog from './TeamsDialog'
+import ActivityDialog from './ActivityDialog'
+import * as api from '../backend/api'
 import BrandLogo from './BrandLogo'
 
 function formatDate(ts: number) {
@@ -20,7 +23,9 @@ const MEMBERSHIP_BADGE: Record<ProjectMeta['role'], string | null> = {
   viewer: 'Geteilt · Nur ansehen',
 }
 
-function badge(p: ProjectMeta): string | null {
+function badge(p: ProjectMeta, inTeamSection: boolean): string | null {
+  if (inTeamSection) return null
+  if (p.teamName) return `Team: ${p.teamName}`
   if (p.membership) return MEMBERSHIP_BADGE[p.membership]
   if (p.ownerName) return `Backup · Eigentümer: ${p.ownerName}`
   // Eigentümer, den man nicht sehen darf (Super-Admin), bleibt ungenannt.
@@ -49,6 +54,30 @@ export default function ProjectsDashboard() {
   const [managingUsers, setManagingUsers] = useState(false)
   // Projekte anderer Accounts, die Admins nur über ihre Admin-Rechte sehen, erst auf Klick zeigen.
   const [showBackups, setShowBackups] = useState(false)
+  const [features, setFeatures] = useState<api.ServerFeatures | null>(null)
+  const [teams, setTeams] = useState<api.Team[]>([])
+  const [newTeamId, setNewTeamId] = useState('')
+  const [managingTeams, setManagingTeams] = useState(false)
+  /** Aktivitätsprotokoll offen; Wert = vorausgewählte Person ('' = alle). */
+  const [activityFor, setActivityFor] = useState<string | null>(null)
+  const [movingId, setMovingId] = useState<string | null>(null)
+
+  const loadTeams = useCallback(async () => {
+    const f = await api.serverFeatures()
+    setFeatures(f)
+    if (f?.teams) {
+      try {
+        setTeams(await api.listTeams())
+      } catch {
+        // Teams sind Zusatz: ohne sie funktioniert die Übersicht trotzdem.
+      }
+    }
+  }, [])
+  useEffect(() => {
+    if (!user) return
+    const timer = setTimeout(() => void loadTeams(), 0)
+    return () => clearTimeout(timer)
+  }, [user, loadTeams])
 
   const fileInputRef = useRef<HTMLInputElement>(null)
   const [exportLoading, setExportLoading] = useState(false)
@@ -82,7 +111,7 @@ export default function ProjectsDashboard() {
 
   const handleCreate = async () => {
     setCreating(true)
-    await createProject(newName.trim() || 'Neues Projekt')
+    await createProject(newName.trim() || 'Neues Projekt', newTeamId || undefined)
     setNewName('')
     setCreating(false)
   }
@@ -157,10 +186,28 @@ export default function ProjectsDashboard() {
     }
   }
 
-  const ownProjects = projects.filter((p) => p.membership !== null)
+  // Teams, in denen man selbst ist: eigene Abschnitte. Team-Projekte fremder Teams sehen Admins als Backup.
+  const myTeams = teams.filter((t) => t.myRole)
+  const myTeamIds = new Set(myTeams.map((t) => t.id))
+  const ownProjects = projects.filter((p) => p.membership !== null && !(p.teamId && myTeamIds.has(p.teamId)))
   const backupProjects = projects.filter((p) => p.membership === null)
+  const backupGroups = groupBackups(backupProjects)
+  // Wohin ein Projekt verschoben werden kann: eigene Teams, Admins alle.
+  const moveTargets = isAdmin() ? teams : myTeams
 
-  const card = (p: ProjectMeta) => (
+  const moveProject = async (p: ProjectMeta, teamId: string) => {
+    setMovingId(null)
+    if ((p.teamId ?? '') === teamId) return
+    try {
+      await api.setProjectTeam(p.id, teamId)
+    } catch (err) {
+      alert('Verschieben fehlgeschlagen: ' + errorMessage(err))
+    }
+    void refresh()
+    void loadTeams()
+  }
+
+  const card = (p: ProjectMeta, inTeamSection = false) => (
     <li
       key={p.id}
       className="bg-white border border-line rounded-2xl p-4 hover:shadow-md hover:border-line transition-all"
@@ -182,7 +229,7 @@ export default function ProjectsDashboard() {
           <div className="font-medium text-ink truncate">{p.name}</div>
           <div className="text-xs text-ink3 mt-1">
             Zuletzt bearbeitet: {formatDate(p.updatedAt)}{p.lastEditorName ? ` von ${p.lastEditorName}` : ''}
-            {badge(p) && <span className="ml-2 text-accent">{badge(p)}</span>}
+            {badge(p, inTeamSection) && <span className="ml-2 text-accent">{badge(p, inTeamSection)}</span>}
           </div>
         </button>
       )}
@@ -222,6 +269,30 @@ export default function ProjectsDashboard() {
             <button onClick={() => void duplicateProject(p.id)} className={btn('outline', 'sm', 'whitespace-nowrap')}>
               Duplizieren
             </button>
+            {features?.teams && p.role === 'owner' && (moveTargets.length > 0 || p.teamId) && (
+              movingId === p.id ? (
+                <select
+                  autoFocus
+                  value={p.teamId ?? ''}
+                  onChange={(e) => void moveProject(p, e.target.value)}
+                  onBlur={() => setMovingId(null)}
+                  className="text-xs border border-line rounded-md px-1.5 py-1 bg-white text-ink2"
+                  aria-label="Bereich wählen"
+                >
+                  <option value="">Privat (nur Eigentümer und Freigaben)</option>
+                  {moveTargets.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      Team: {t.name}
+                    </option>
+                  ))}
+                  {p.teamId && !moveTargets.some((t) => t.id === p.teamId) && <option value={p.teamId}>Team: {p.teamName}</option>}
+                </select>
+              ) : (
+                <button onClick={() => setMovingId(p.id)} className={btn('outline', 'sm', 'whitespace-nowrap')} title="Projekt in einen Team-Bereich verschieben oder privat machen">
+                  Verschieben
+                </button>
+              )
+            )}
           </div>
           {p.role === 'owner' && (
             <button onClick={() => setConfirmingDeleteId(p.id)} className={btn('dangerOutline', 'sm')}>
@@ -245,6 +316,16 @@ export default function ProjectsDashboard() {
           {user && (
             <div className="flex items-center gap-2 shrink-0 pt-1">
               <span className="text-xs text-ink3 hidden sm:inline">{user.email}</span>
+              {features?.teams && (isAdmin() || teams.length > 0) && (
+                <button onClick={() => setManagingTeams(true)} className={btn('outline', 'sm')}>
+                  Teams
+                </button>
+              )}
+              {isAdmin() && features?.audit && (
+                <button onClick={() => setActivityFor('')} className={btn('outline', 'sm')}>
+                  Aktivität
+                </button>
+              )}
               {isAdmin() && (
                 <button onClick={() => setManagingUsers(true)} className={btn('outline', 'sm')}>
                   Benutzer
@@ -276,6 +357,16 @@ export default function ProjectsDashboard() {
             placeholder="Name des neuen Projekts (z. B. Gala-Dinner Mittwoch)"
             className="flex-1 border border-line rounded-md px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-accent/25 focus:border-accent/50"
           />
+          {myTeams.length > 0 && (
+            <select value={newTeamId} onChange={(e) => setNewTeamId(e.target.value)} className="border border-line rounded-md px-2 py-2 text-sm bg-white text-ink2" aria-label="Bereich für das neue Projekt">
+              <option value="">Privat</option>
+              {myTeams.map((t) => (
+                <option key={t.id} value={t.id}>
+                  Team: {t.name}
+                </option>
+              ))}
+            </select>
+          )}
           <button onClick={handleCreate} disabled={creating} className={btn('primary', 'md')}>
             + Neues Projekt
           </button>
@@ -292,8 +383,30 @@ export default function ProjectsDashboard() {
                   : 'Noch keine Projekte vorhanden. Legen Sie oben Ihr erstes Projekt an.'}
               </div>
             ) : (
-              <ul className="grid grid-cols-1 lg:grid-cols-2 gap-3">{ownProjects.map(card)}</ul>
+              <ul className="grid grid-cols-1 lg:grid-cols-2 gap-3">{ownProjects.map((p) => card(p))}</ul>
             )}
+
+            {myTeams.map((t) => {
+              const list = projects.filter((p) => p.teamId === t.id)
+              return (
+                <section key={t.id} className="mt-8">
+                  <div className="flex items-baseline gap-2 mb-3">
+                    <h2 className="text-sm font-semibold text-ink">Team: {t.name}</h2>
+                    <span className="text-xs text-ink3">
+                      {t.members.length} {t.members.length === 1 ? 'Person' : 'Personen'}
+                      {t.myRole === 'leader' ? ' · du leitest das Team' : ''}
+                    </span>
+                  </div>
+                  {list.length === 0 ? (
+                    <div className="text-center text-ink3 text-sm py-6 border border-dashed border-line rounded-lg">
+                      Noch keine Projekte im Team. Wähle beim Anlegen oben „Team: {t.name}“ oder verschiebe ein Projekt hierher.
+                    </div>
+                  ) : (
+                    <ul className="grid grid-cols-1 lg:grid-cols-2 gap-3">{list.map((p) => card(p, true))}</ul>
+                  )}
+                </section>
+              )
+            })}
 
             {backupProjects.length > 0 && (
               <section className="mt-8">
@@ -303,7 +416,18 @@ export default function ProjectsDashboard() {
                   </button>
                   <span className="text-xs text-ink3">Projekte anderer Accounts, auf die Sie als Admin Zugriff haben.</span>
                 </div>
-                {showBackups && <ul className="grid grid-cols-1 lg:grid-cols-2 gap-3 mt-3">{backupProjects.map(card)}</ul>}
+                {showBackups && (
+                  <div className="mt-3 space-y-5">
+                    {backupGroups.map((g) => (
+                      <div key={g.key}>
+                        <h3 className="text-xs font-semibold uppercase tracking-wide text-ink3 mb-2">
+                          {g.label} <span className="font-normal normal-case">({g.projects.length})</span>
+                        </h3>
+                        <ul className="grid grid-cols-1 lg:grid-cols-2 gap-3">{g.projects.map((p) => card(p, g.key.startsWith('team:')))}</ul>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </section>
             )}
           </>
@@ -347,7 +471,25 @@ export default function ProjectsDashboard() {
         }}
       />
 
-      {managingUsers && <UsersDialog onClose={() => setManagingUsers(false)} />}
+      {managingUsers && (
+        <UsersDialog
+          onClose={() => setManagingUsers(false)}
+          onShowActivity={(id) => {
+            setManagingUsers(false)
+            setActivityFor(id)
+          }}
+        />
+      )}
+      {managingTeams && (
+        <TeamsDialog
+          onClose={() => setManagingTeams(false)}
+          onChanged={() => {
+            void loadTeams()
+            void refresh()
+          }}
+        />
+      )}
+      {activityFor !== null && <ActivityDialog initialActor={activityFor || undefined} onClose={() => setActivityFor(null)} />}
 
       {sharing && (
         <ShareDialog
@@ -363,6 +505,28 @@ export default function ProjectsDashboard() {
       )}
     </div>
   )
+}
+
+/** Backups nach Team bzw. Eigentümer gruppieren (Teams zuerst, dann Personen alphabetisch). */
+function groupBackups(list: ProjectMeta[]): { key: string; label: string; projects: ProjectMeta[] }[] {
+  const groups = new Map<string, { key: string; label: string; projects: ProjectMeta[] }>()
+  for (const p of list) {
+    const key = p.teamId ? `team:${p.teamId}` : `owner:${p.ownerId ?? ''}`
+    const label = p.teamId
+      ? `Team: ${p.teamName ?? 'unbekannt'}`
+      : p.ownerName
+        ? p.ownerName
+        : p.hasOwner
+          ? 'Super-Admin'
+          : 'Ohne Eigentümer'
+    if (!groups.has(key)) groups.set(key, { key, label, projects: [] })
+    groups.get(key)!.projects.push(p)
+  }
+  return [...groups.values()].sort((a, b) => {
+    const ta = a.key.startsWith('team:') ? 0 : 1
+    const tb = b.key.startsWith('team:') ? 0 : 1
+    return ta - tb || a.label.localeCompare(b.label, 'de')
+  })
 }
 
 /** Hinweis auf Projekte, die vor dem Backend nur in diesem Browser gespeichert wurden. */
