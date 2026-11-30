@@ -41,8 +41,10 @@ routerAdd("POST", "/api/stadthalle/projects/{id}/members", (e) => {
 
   const user = m.findUser(e.app, email)
   if (user.id === project.getString("owner")) throw new BadRequestError("Das ist der Eigentümer des Projekts.")
+  const before = m.roleOf(project, user.id)
   m.setRole(project, user.id, role)
   e.app.save(project)
+  require(`${__hooks}/lib/audit.js`).log(e.app, e, "member_set", { type: "project", id: project.id, name: project.getString("name") }, { userId: user.id, userName: user.getString("name") || user.email(), from: before, to: role })
   return e.json(200, m.list(e.app, project))
 }, $apis.requireAuth("users"))
 
@@ -55,5 +57,13 @@ routerAdd("DELETE", "/api/stadthalle/projects/{id}/members/{userId}", (e) => {
 
   m.setRole(project, userId, null)
   e.app.save(project)
+  let removedName = userId
+  try {
+    const u = e.app.findRecordById("users", userId)
+    removedName = u.getString("name") || u.email()
+  } catch {
+    // ignorieren
+  }
+  require(`${__hooks}/lib/audit.js`).log(e.app, e, userId === e.auth.id ? "member_left" : "member_removed", { type: "project", id: project.id, name: project.getString("name") }, { userId, userName: removedName })
   return e.json(200, m.list(e.app, project))
 }, $apis.requireAuth("users"))

@@ -51,6 +51,7 @@ function describe(app, u) {
     role: u.getString("role") || "user",
     disabled: u.getBool("disabled"),
     lastLogin: dateString(u, "lastLogin"),
+    lastSeen: dateString(u, "lastSeen"),
     invitedAt: dateString(u, "invitedAt"),
     created: dateString(u, "created"),
     projects: app.countRecords("projects", $dbx.hashExp({ owner: u.id })),

@@ -57,6 +57,26 @@ ohne Update zeigt sie die einfache Verwaltung von früher und blendet die neuen 
   zusätzlich; „Passwort vergessen“ auf der Anmeldeseite funktioniert nur mit SMTP.
 - **Reihenfolge beim Ausrollen:** zuerst Server (`install.sh`), dann Frontend – oder umgekehrt, die App kommt mit beidem zurecht.
 
+### Teams und Aktivitätsprotokoll (30.11.2026)
+
+Migration `1791159100_teams_and_audit.js`, Hooks `teams.pb.js`, `audit.pb.js` (Helfer `lib/teams.js`, `lib/audit.js`).
+`GET config` meldet dann `features: 3, teams: true, audit: true`; ältere Server blendet die App die neuen Bereiche aus.
+
+- **teams**: `name`, `leaders`, `members`. Ein Team ist ein eigener Bereich: Projekte mit `projects.team` sehen und
+  bearbeiten alle Mitglieder, Leitungen haben dort Eigentümer-Rechte (Mitglieder/Freigaben verwalten, löschen).
+  Admins legen Teams an und löschen sie (Projekte werden dann wieder privat), Leitungen und Admins fügen Personen hinzu.
+- **projects.team**: optional, leer = privat wie bisher. Ändern nur über `POST projects/{id}/team` (Eigentümer, Leitung, Admin).
+- **audit_log**: wer hat wann was gemacht – Anmeldungen (auch fehlgeschlagene) mit IP und Browser, Projekte (Anlegen,
+  Speichern höchstens alle 15 Minuten pro Person, Umbenennen, Löschen, Team-Wechsel), Stände, Freigaben, Betrachter-Links,
+  Teams, Accounts. Nur Admins lesen es (der Super-Admin zusätzlich seine eigenen Einträge). Ein täglicher Cron-Job löscht
+  Einträge älter als ein Jahr. **Datenschutz:** IP und Browser werden gespeichert – das gehört in die Datenschutzerklärung.
+- **users.lastSeen**: letzte Aktivität (Token-Erneuerung); `lastLogin` zählt ab jetzt nur echte Anmeldungen.
+- **Echte IP hinter Caddy:** Die Migration trägt unter Settings → Trusted proxy `X-Forwarded-For` ein (rechteste IP), falls dort
+  noch nichts steht. Sonst stünde im Protokoll überall 127.0.0.1.
+- Routen: `GET/POST teams`, `PATCH/DELETE teams/{id}`, `POST teams/{id}/members`, `DELETE teams/{id}/members/{userId}`,
+  `POST projects/{id}/team`, `GET audit` (Filter `actor`, `target`, `action`-Präfix, `q`, `from`, `to`, Seiten), `GET accounts/{id}/logins`.
+- PocketBase-Regeln über Relationen: `team.members.id ?= @request.auth.id` (ohne `.id` greift die Regel nicht).
+
 Speichern mit Konflikterkennung: Die App schickt `version` = geladene Version + 1.
 Hat jemand anderes inzwischen gespeichert, antwortet der Server mit **409**
 (`pb_hooks/projects.pb.js`).

@@ -11,7 +11,7 @@
 // Was der Server kann – die App prüft das, damit sie mit einem älteren Server nicht ins Leere läuft.
 routerAdd("GET", "/api/stadthalle/config", (e) => {
   const a = require(`${__hooks}/lib/accounts.js`)
-  return e.json(200, { features: 2, mailEnabled: a.mailEnabled(e.app), minPassword: a.MIN_PASSWORD })
+  return e.json(200, { features: 3, teams: true, audit: true, mailEnabled: a.mailEnabled(e.app), minPassword: a.MIN_PASSWORD })
 })
 
 routerAdd("GET", "/api/stadthalle/accounts/overview", (e) => {
@@ -60,6 +60,7 @@ routerAdd("POST", "/api/stadthalle/accounts/invite", (e) => {
     "Einladung zum WHU-Event-Planungstool",
     a.linkMail(name, "Passwort festlegen und anmelden", "du wurdest zum Planungstool für die Kongresshalle Vallendar eingeladen.", link, a.TOKEN_DAYS.invite),
   )
+  require(`${__hooks}/lib/audit.js`).log(e.app, e, "account_invited", { type: "user", id: user.id, name: name || email }, { email, role, emailSent })
   return e.json(200, { account: a.describe(e.app, user), token, expires, emailSent })
 }, $apis.requireAuth("users"))
 
@@ -78,6 +79,7 @@ routerAdd("POST", "/api/stadthalle/accounts/{id}/reset-link", (e) => {
     "Neues Passwort für das WHU-Event-Planungstool",
     a.linkMail(user.getString("name"), "Neues Passwort festlegen", "für deinen Account wurde ein Link zum Festlegen eines neuen Passworts erstellt.", link, a.TOKEN_DAYS[kind]),
   )
+  require(`${__hooks}/lib/audit.js`).log(e.app, e, "account_reset_link", { type: "user", id: user.id, name: user.getString("name") || user.email() }, { kind, emailSent })
   return e.json(200, { token, kind, expires, emailSent })
 }, $apis.requireAuth("users"))
 
@@ -106,6 +108,7 @@ routerAdd("POST", "/api/stadthalle/accounts/{id}/transfer", (e) => {
       }
     }
   })
+  require(`${__hooks}/lib/audit.js`).log(e.app, e, "account_transfer", { type: "user", id: from.id, name: from.getString("name") || from.email() }, { toId: to.id, toName: to.getString("name") || to.email(), ...moved })
   return e.json(200, moved)
 }, $apis.requireAuth("users"))
 
@@ -136,6 +139,7 @@ routerAdd("POST", "/api/stadthalle/token/{token}/redeem", (e) => {
     record.set("used", true)
     tx.save(record)
   })
+  require(`${__hooks}/lib/audit.js`).log(e.app, e, record.getString("kind") === "invite" ? "invite_accepted" : "password_reset", { type: "user", id: user.id, name: user.getString("name") || user.email() }, null, user)
   return e.json(200, { email: user.email() })
 })
 
@@ -174,11 +178,19 @@ onRecordAuthRequest((e) => {
   if (e.record.getBool("disabled")) {
     throw new ForbiddenError("Dieser Account ist gesperrt. Bitte beim Admin melden.")
   }
+  // Token-Erneuerung (authMethod leer) zählt nur als Aktivität, echte Anmeldungen kommen ins Protokoll.
+  const isLogin = !!e.authMethod
   try {
-    e.record.set("lastLogin", new Date().toISOString().replace("T", " "))
+    const now = new Date().toISOString().replace("T", " ")
+    if (isLogin) e.record.set("lastLogin", now)
+    if (e.record.collection().fields.getByName("lastSeen")) e.record.set("lastSeen", now)
     e.app.save(e.record)
   } catch (err) {
     console.log("lastLogin konnte nicht gespeichert werden: " + err)
+  }
+  if (isLogin) {
+    const audit = require(`${__hooks}/lib/audit.js`)
+    audit.log(e.app, e, "login", { type: "user", id: e.record.id, name: audit.nameOf(e.record) }, { method: e.authMethod }, e.record)
   }
   e.next()
 }, "users")

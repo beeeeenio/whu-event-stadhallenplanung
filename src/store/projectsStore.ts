@@ -14,7 +14,8 @@ interface ProjectsStore {
   error: string | null
   currentProjectId: string | null
   refresh: () => Promise<void>
-  createProject: (name: string) => Promise<void>
+  /** `teamId`: direkt im Team-Bereich anlegen. */
+  createProject: (name: string, teamId?: string) => Promise<void>
   openProject: (id: string) => void
   closeProject: () => void
   renameProject: (id: string, name: string) => Promise<void>
@@ -54,10 +55,10 @@ export const useProjectsStore = create<ProjectsStore>()(
           }
         },
 
-        createProject: (name) =>
+        createProject: (name, teamId) =>
           run(async () => {
             const title = name || 'Neues Projekt'
-            const id = await api.createProject(title, { ...emptyProjectData(), eventName: title })
+            const id = await api.createProject(title, { ...emptyProjectData(), eventName: title }, undefined, teamId)
             set({ currentProjectId: id })
           }),
 

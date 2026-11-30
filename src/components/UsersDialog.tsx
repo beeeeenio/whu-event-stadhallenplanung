@@ -5,6 +5,7 @@ import { useProjectsStore } from '../store/projectsStore'
 import { btn, Z } from '../utils/ui'
 import UsersDialogLegacy from './UsersDialogLegacy'
 import LinkBox from './LinkBox'
+import { browserLabel, formatExact } from '../utils/activityFormat'
 
 const ROLE_LABELS: Record<api.AccountRole, string> = { user: 'Normal', admin: 'Admin', superadmin: 'Super-Admin' }
 const STATUS_LABELS: Record<api.AccountStatus, string> = { active: 'Aktiv', invited: 'Eingeladen', disabled: 'Gesperrt' }
@@ -34,13 +35,13 @@ function canManage(a: api.AccountOverview, superAdmin: boolean): boolean {
 
 function formatLogin(iso: string): string {
   if (!iso) return 'noch nie'
-  const ms = parseDate(iso)
-  const days = Math.floor((Date.now() - ms) / 86400000)
-  const date = new Date(ms)
-  if (days <= 0) return `heute, ${date.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' })}`
-  if (days === 1) return 'gestern'
-  if (days < 30) return `vor ${days} Tagen`
-  return date.toLocaleDateString('de-DE')
+  const date = new Date(parseDate(iso))
+  const time = date.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' })
+  const today = new Date()
+  const yesterday = new Date(today.getTime() - 86400000)
+  if (date.toDateString() === today.toDateString()) return `heute, ${time}`
+  if (date.toDateString() === yesterday.toDateString()) return `gestern, ${time}`
+  return `${date.toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric' })}, ${time}`
 }
 
 /**
@@ -49,7 +50,7 @@ function formatLogin(iso: string): string {
  * Rechte prüft der Server (server/pb_hooks/account_admin.pb.js). Ohne aktualisierten Server zeigt die App die
  * einfache Verwaltung von früher.
  */
-export default function UsersDialog({ onClose }: { onClose: () => void }) {
+export default function UsersDialog({ onClose, onShowActivity }: { onClose: () => void; onShowActivity?: (accountId: string) => void }) {
   const [features, setFeatures] = useState<api.ServerFeatures | null | undefined>(undefined)
   useEffect(() => {
     void api.serverFeatures().then(setFeatures)
@@ -62,10 +63,10 @@ export default function UsersDialog({ onClose }: { onClose: () => void }) {
     )
   }
   if (features === null) return <UsersDialogLegacy onClose={onClose} />
-  return <UsersManager onClose={onClose} features={features} />
+  return <UsersManager onClose={onClose} features={features} onShowActivity={features.audit ? onShowActivity : undefined} />
 }
 
-function UsersManager({ onClose, features }: { onClose: () => void; features: api.ServerFeatures }) {
+function UsersManager({ onClose, features, onShowActivity }: { onClose: () => void; features: api.ServerFeatures; onShowActivity?: (accountId: string) => void }) {
   const [accounts, setAccounts] = useState<api.AccountOverview[] | null>(null)
   const [name, setName] = useState('')
   const [email, setEmail] = useState('')
@@ -79,6 +80,15 @@ function UsersManager({ onClose, features }: { onClose: () => void; features: ap
   const [link, setLink] = useState<{ forId: string | null; url: string; info: string } | null>(null)
   const [transferFor, setTransferFor] = useState<string | null>(null)
   const [transferTo, setTransferTo] = useState('')
+  /** Aufgeklappte Login-Historie (nur mit Aktivitätsprotokoll auf dem Server). */
+  const [loginsFor, setLoginsFor] = useState<string | null>(null)
+  const [logins, setLogins] = useState<api.AuditEntry[] | null>(null)
+  const toggleLogins = (id: string) => {
+    if (loginsFor === id) return setLoginsFor(null)
+    setLoginsFor(id)
+    setLogins(null)
+    api.accountLogins(id).then(setLogins, (err) => setError(errorMessage(err)))
+  }
   const me = pb.authStore.record?.id
   const superAdmin = isSuperAdmin()
   const logout = useProjectsStore((s) => s.logout)
@@ -234,7 +244,7 @@ function UsersManager({ onClose, features }: { onClose: () => void; features: ap
         {notice && <p className="mb-2 text-sm text-emerald-900 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2">{notice}</p>}
 
         <div className="overflow-y-auto border-t border-line">
-          <div className="hidden md:grid grid-cols-[minmax(0,1.7fr)_84px_92px_112px_62px_minmax(0,2.3fr)] gap-2 px-1 py-2 text-[11px] font-semibold uppercase tracking-wide text-ink3 sticky top-0 bg-white">
+          <div className="hidden md:grid grid-cols-[minmax(0,1.7fr)_84px_92px_128px_62px_minmax(0,2.3fr)] gap-2 px-1 py-2 text-[11px] font-semibold uppercase tracking-wide text-ink3 sticky top-0 bg-white">
             <span>Person</span>
             <span>Rolle</span>
             <span>Status</span>
@@ -251,7 +261,7 @@ function UsersManager({ onClose, features }: { onClose: () => void; features: ap
               const manageable = !mine && canManage(a, superAdmin)
               return (
                 <li key={a.id} className={`py-2.5 px-1 ${a.disabled ? 'opacity-70' : ''}`}>
-                  <div className="grid grid-cols-2 md:grid-cols-[minmax(0,1.7fr)_84px_92px_112px_62px_minmax(0,2.3fr)] gap-2 items-center">
+                  <div className="grid grid-cols-2 md:grid-cols-[minmax(0,1.7fr)_84px_92px_128px_62px_minmax(0,2.3fr)] gap-2 items-center">
                     <div className="col-span-2 md:col-span-1 min-w-0">
                       <div className="text-sm text-ink truncate">
                         {a.name || a.email}
@@ -277,7 +287,20 @@ function UsersManager({ onClose, features }: { onClose: () => void; features: ap
                       <span className="text-xs text-ink2">{ROLE_LABELS[a.role]}</span>
                     )}
                     <span className={`justify-self-start text-[11px] font-medium rounded-full px-2 py-0.5 ${STATUS_STYLE[status]}`}>{STATUS_LABELS[status]}</span>
-                    <span className="text-xs text-ink2">{status === 'invited' ? 'noch nicht angemeldet' : formatLogin(a.lastLogin)}</span>
+                    {status === 'invited' || !features.audit ? (
+                      <span className="text-xs text-ink2" title={a.lastLogin ? formatExact(a.lastLogin) : undefined}>
+                        {status === 'invited' ? 'noch nicht angemeldet' : formatLogin(a.lastLogin)}
+                      </span>
+                    ) : (
+                      <button
+                        onClick={() => toggleLogins(a.id)}
+                        aria-expanded={loginsFor === a.id}
+                        className="text-xs text-ink2 text-left hover:text-accent hover:underline"
+                        title={`${a.lastLogin ? `Letzter Login: ${formatExact(a.lastLogin)}` : 'Noch nie angemeldet'}${a.lastSeen ? `\nZuletzt aktiv: ${formatExact(a.lastSeen)}` : ''}\nKlicken für alle Anmeldungen`}
+                      >
+                        {formatLogin(a.lastLogin)}
+                      </button>
+                    )}
                     <span className="text-xs text-ink2 md:text-right">{a.projects}</span>
                     <div className="col-span-2 md:col-span-1 flex flex-wrap gap-1.5 md:justify-end">
                       {manageable && (
@@ -315,6 +338,33 @@ function UsersManager({ onClose, features }: { onClose: () => void; features: ap
                     </div>
                   </div>
                   {link?.forId === a.id && <LinkBox link={link.url} info={link.info} />}
+                  {loginsFor === a.id && (
+                    <div className="mt-2 rounded-lg border border-line bg-ground p-2.5">
+                      <div className="flex items-center justify-between gap-2 mb-1.5">
+                        <span className="text-xs font-medium text-ink">
+                          Anmeldungen{a.lastSeen ? ` · zuletzt aktiv ${formatExact(a.lastSeen)}` : ''}
+                        </span>
+                        {onShowActivity && (
+                          <button onClick={() => onShowActivity(a.id)} className={btn('outline', 'sm')}>
+                            Alle Aktivitäten
+                          </button>
+                        )}
+                      </div>
+                      {logins === null && <p className="text-xs text-ink3">Lade…</p>}
+                      {logins?.length === 0 && <p className="text-xs text-ink3">Keine Anmeldungen im Protokoll (es zählt ab dem Server-Update).</p>}
+                      <ul className="text-xs space-y-0.5 max-h-48 overflow-y-auto">
+                        {logins?.map((l) => (
+                          <li key={l.id} className="grid grid-cols-[150px_minmax(0,1fr)] gap-2">
+                            <span className="tabular-nums text-ink2">{formatExact(l.created)}</span>
+                            <span className={`truncate ${l.action === 'login_failed' ? 'text-minus' : 'text-ink3'}`} title={l.userAgent}>
+                              {l.action === 'login_failed' ? 'Fehlgeschlagen · ' : ''}
+                              {[l.ip, browserLabel(l.userAgent)].filter(Boolean).join(' · ')}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
                   {transferFor === a.id && (
                     <div className="mt-2 flex flex-wrap items-center gap-2 rounded-lg border border-line bg-ground p-2.5">
                       <span className="text-xs text-ink2">
