@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import * as api from '../backend/api'
 import { errorMessage } from '../backend/pb'
-import { browserLabel, formatExact } from '../utils/activityFormat'
+import { browserLabel, formatExact, saveDetailLines, saveSummary } from '../utils/activityFormat'
 import { btn, Z } from '../utils/ui'
 
 const field =
@@ -38,8 +38,12 @@ function describe(e: api.AuditEntry): string {
       return 'hat ein neues Passwort per Link festgelegt'
     case 'project_created':
       return `hat Projekt ${t} angelegt`
-    case 'project_saved':
-      return `hat ${t} bearbeitet`
+    case 'project_saved': {
+      const sum = saveSummary(e)
+      return `hat ${t} bearbeitet${sum ? ` (${sum})` : ''}`
+    }
+    case 'project_opened':
+      return `hat ${t} geöffnet`
     case 'project_renamed':
       return `hat „${d.from}“ in „${d.to}“ umbenannt`
     case 'project_deleted':
@@ -95,6 +99,27 @@ function describe(e: api.AuditEntry): string {
     default:
       return `${e.action} ${t}`
   }
+}
+
+/** Aufklappbare Einzelheiten einer Bearbeitungssitzung. */
+function SaveDetails({ details }: { details: Record<string, unknown> | null }) {
+  const [open, setOpen] = useState(false)
+  const lines = saveDetailLines(details)
+  if (lines.length === 0) return null
+  return (
+    <span className="block">
+      <button onClick={() => setOpen(!open)} aria-expanded={open} className="text-xs text-accent hover:underline">
+        {open ? 'Details ausblenden' : 'Details'}
+      </button>
+      {open && (
+        <ul className="mt-1 mb-0.5 pl-3 border-l-2 border-line text-xs text-ink2 space-y-0.5">
+          {lines.map((l) => (
+            <li key={l}>{l}</li>
+          ))}
+        </ul>
+      )}
+    </span>
+  )
 }
 
 function csvCell(v: string): string {
@@ -175,8 +200,8 @@ export default function ActivityDialog({ onClose, initialActor }: { onClose: () 
         all.push(...res.items)
         if (!res.hasMore) break
       }
-      const rows = [['Zeitpunkt', 'Person', 'Aktion', 'Beschreibung', 'Ziel', 'IP', 'Browser']]
-      for (const e of all) rows.push([formatExact(e.created), e.actorName, e.action, describe(e), e.targetName, e.ip, e.userAgent])
+      const rows = [['Zeitpunkt', 'Person', 'Aktion', 'Beschreibung', 'Details', 'Ziel', 'IP', 'Browser']]
+      for (const e of all) rows.push([formatExact(e.created), e.actorName, e.action, describe(e), e.action === 'project_saved' ? saveDetailLines(e.details).join(' | ') : '', e.targetName, e.ip, e.userAgent])
       const blob = new Blob(['﻿' + rows.map((r) => r.map((c) => csvCell(c ?? '')).join(';')).join('\n')], { type: 'text/csv;charset=utf-8' })
       const url = URL.createObjectURL(blob)
       const a = document.createElement('a')
@@ -253,6 +278,7 @@ export default function ActivityDialog({ onClose, initialActor }: { onClose: () 
                     {e.actorName || 'Unbekannt'}
                   </button>{' '}
                   {describe(e)}
+                  {e.action === 'project_saved' && <SaveDetails details={e.details} />}
                 </span>
                 <span className="text-xs text-ink3 truncate" title={e.userAgent}>
                   {[e.ip, browserLabel(e.userAgent)].filter(Boolean).join(' · ')}

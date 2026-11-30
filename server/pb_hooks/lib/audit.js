@@ -3,8 +3,12 @@
 // Fehler beim Protokollieren brechen die eigentliche Aktion nie ab.
 
 const RETENTION_DAYS = 365
-// Automatisches Speichern passiert ständig: pro Person und Projekt höchstens ein Eintrag in diesem Abstand.
-const SAVE_THROTTLE_MINUTES = 15
+// Automatisches Speichern passiert ständig: Speichervorgänge einer Person an einem Projekt mit weniger als
+// dieser Pause dazwischen landen in einem Eintrag („Bearbeitungssitzung“) samt allen Änderungen.
+const SESSION_GAP_MINUTES = 10
+// Eine Sitzung endet spätestens nach dieser Dauer, damit lange Arbeitstage in mehrere Einträge zerfallen.
+const SESSION_MAX_MINUTES = 60
+const OPEN_THROTTLE_MINUTES = 30
 
 function nameOf(record) {
   if (!record) return ""
@@ -59,6 +63,58 @@ function recentlyLogged(app, actorId, action, targetId, minutes) {
   }
 }
 
+function sqlTime(ms) {
+  return new Date(ms).toISOString().replace("T", " ")
+}
+
+/**
+ * Speichern eines Plans protokollieren: Änderungen gegenüber dem vorherigen Stand ermitteln und in die
+ * laufende Bearbeitungssitzung dieser Person einrechnen (oder eine neue beginnen).
+ */
+function logSave(app, e, target, oldData, newData, version) {
+  try {
+    const plandiff = require(`${__hooks}/lib/plandiff.js`)
+    const d = plandiff.diff(oldData, newData)
+    const now = Date.now()
+    let current = null
+    try {
+      const rows = app.findRecordsByFilter(
+        "audit_log",
+        "actorId = {:a} && action = 'project_saved' && targetId = {:t} && created >= {:s}",
+        "-created",
+        1,
+        0,
+        { a: e.auth.id, t: target.id, s: sqlTime(now - SESSION_MAX_MINUTES * 60000) },
+      )
+      current = rows.length ? rows[0] : null
+    } catch {}
+    if (current) {
+      let details = {}
+      try {
+        details = JSON.parse(current.getString("details") || "{}") || {}
+      } catch {}
+      const last = Date.parse(String(details.until || current.getString("created")).replace(" ", "T"))
+      if (!isNaN(last) && now - last <= SESSION_GAP_MINUTES * 60000) {
+        const merged = plandiff.merge(details, d)
+        merged.saves = (details.saves || 1) + 1
+        merged.version = version
+        merged.until = sqlTime(now)
+        current.set("details", merged)
+        current.set("targetName", String(target.name || "").slice(0, 300))
+        app.save(current)
+        return
+      }
+    }
+    const details = plandiff.merge({}, d)
+    details.saves = 1
+    details.version = version
+    details.until = sqlTime(now)
+    log(app, e, "project_saved", target, details)
+  } catch (err) {
+    console.log("Protokoll (Speichern) fehlgeschlagen: " + err)
+  }
+}
+
 function describe(r) {
   return {
     id: r.id,
@@ -75,4 +131,4 @@ function describe(r) {
   }
 }
 
-module.exports = { RETENTION_DAYS, SAVE_THROTTLE_MINUTES, nameOf, log, recentlyLogged, describe }
+module.exports = { RETENTION_DAYS, SESSION_GAP_MINUTES, OPEN_THROTTLE_MINUTES, nameOf, log, logSave, recentlyLogged, describe }
