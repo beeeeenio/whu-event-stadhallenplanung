@@ -31,14 +31,22 @@ onRecordUpdateRequest((e) => {
   const before = e.record.original()
   const oldName = before.getString("name")
   const body = e.requestInfo().body
+  const oldData = body.data !== undefined ? before.getString("data") : null
   e.next()
   const audit = require(`${__hooks}/lib/audit.js`)
   const target = { type: "project", id: e.record.id, name: e.record.getString("name") }
   const newName = e.record.getString("name")
   if (oldName !== newName) audit.log(app, e, "project_renamed", target, { from: oldName, to: newName })
-  if (body.data !== undefined && e.auth && !audit.recentlyLogged(app, e.auth.id, "project_saved", e.record.id, audit.SAVE_THROTTLE_MINUTES)) {
-    audit.log(app, e, "project_saved", target, { version: e.record.getInt("version") })
-  }
+  if (body.data !== undefined && e.auth) audit.logSave(app, e, target, oldData, e.record.getString("data"), e.record.getInt("version"))
+}, "projects")
+
+// Wer hat ein Projekt geöffnet (pro Person und Projekt höchstens alle 30 Minuten ein Eintrag).
+onRecordViewRequest((e) => {
+  e.next()
+  if (!e.auth || e.auth.collection().name !== "users") return
+  const audit = require(`${__hooks}/lib/audit.js`)
+  if (audit.recentlyLogged(e.app, e.auth.id, "project_opened", e.record.id, audit.OPEN_THROTTLE_MINUTES)) return
+  audit.log(e.app, e, "project_opened", { type: "project", id: e.record.id, name: e.record.getString("name") }, null)
 }, "projects")
 
 onRecordDeleteRequest((e) => {

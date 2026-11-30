@@ -67,7 +67,8 @@ Migration `1791159100_teams_and_audit.js`, Hooks `teams.pb.js`, `audit.pb.js` (H
   Admins legen Teams an und löschen sie (Projekte werden dann wieder privat), Leitungen und Admins fügen Personen hinzu.
 - **projects.team**: optional, leer = privat wie bisher. Ändern nur über `POST projects/{id}/team` (Eigentümer, Leitung, Admin).
 - **audit_log**: wer hat wann was gemacht – Anmeldungen (auch fehlgeschlagene) mit IP und Browser, Projekte (Anlegen,
-  Speichern höchstens alle 15 Minuten pro Person, Umbenennen, Löschen, Team-Wechsel), Stände, Freigaben, Betrachter-Links,
+  Öffnen höchstens alle 30 Minuten pro Person, Bearbeitungssitzungen: alle Speichervorgänge mit weniger als
+  10 Minuten Pause, höchstens 1 Stunde, in einem Eintrag mit den geänderten Objekten und Phasen (`lib/plandiff.js`), Umbenennen, Löschen, Team-Wechsel), Stände, Freigaben, Betrachter-Links,
   Teams, Accounts. Nur Admins lesen es (der Super-Admin zusätzlich seine eigenen Einträge). Ein täglicher Cron-Job löscht
   Einträge älter als ein Jahr. **Datenschutz:** IP und Browser werden gespeichert – das gehört in die Datenschutzerklärung.
 - **users.lastSeen**: letzte Aktivität (Token-Erneuerung); `lastLogin` zählt ab jetzt nur echte Anmeldungen.
